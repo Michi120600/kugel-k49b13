@@ -77,7 +77,7 @@
     <input id="dicke" type="range" min="0.4" max="3" step="0.2" value="1">
 
     <button id="laden3mf" disabled>Zweifarbig herunterladen (3MF)</button>
-    <p class="hinweis">Kugel = Filament 1, Schrift = Filament 2. Für Drucker mit mehreren Farben (z.&nbsp;B. ACE oder AMS). Öffnen mit Anycubic Slicer Next, Bambu Studio oder Orca.</p>
+    <p class="hinweis">Kugel = Filament 1, nur der obere Teil der Schrift = Filament 2. Für Drucker mit mehreren Farben (z.&nbsp;B. ACE oder AMS). Öffnen mit Anycubic Slicer Next, Bambu Studio oder Orca.</p>
     <button id="laden" disabled>Einfarbig herunterladen (STL)</button>
     <p class="hinweis" id="farbe"></p>
   </section>
@@ -97,7 +97,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
-import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeVertices, mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { zipSync, strToU8 } from 'https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js';
 import { SVGLoader } from 'three/addons/loaders/SVGLoader.js';
 
@@ -138,7 +138,7 @@ function groesse() {
 addEventListener('resize', groesse); groesse();
 renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
 
-let kugel = null, textMesh = null, bb = null;
+let kugel = null, textUnten = null, textOben = null, bb = null;
 const matKugel = new THREE.MeshStandardMaterial({ color: 0xc9a774, roughness: .8 });
 const matText = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .6 });
 
@@ -182,7 +182,8 @@ async function baueText() {
   const font = await ladeFont($('schrift').value);
   if (nr !== laeuft) return;
   const zeilen = [$('z1').value.trim(), zweizeilig() ? $('z2').value.trim() : ''].filter(Boolean);
-  if (textMesh) { scene.remove(textMesh); textMesh.geometry.dispose(); textMesh = null; }
+  for (const m of [textUnten, textOben]) if (m) { scene.remove(m); m.geometry.dispose(); }
+  textUnten = textOben = null;
   if (!zeilen.length) return farbHinweis();
 
   // Zeilen in Font-Einheiten (size 100) bauen, untereinander
@@ -190,21 +191,22 @@ async function baueText() {
   const breit = Math.max(...teile.map(t => t.b.max.x - t.b.min.x));
   const s = bb.getSize(new THREE.Vector3()), c = bb.getCenter(new THREE.Vector3());
   const k = Math.min(s.x * $('breite').value / 100 / breit, s.y * .6 / (100 * zeilen.length)); // nicht höher als 60 % der Kugel
-  const tiefe = s.z + +$('dicke').value;
-  const geos = teile.map(t => {
-    const g = new THREE.ExtrudeGeometry(t.shapes, { depth: tiefe / k, bevelEnabled: false, curveSegments: 6 });
-    g.translate(-(t.b.min.x + t.b.max.x) / 2, t.y, 0); // jede Zeile mittig
+  const dicke = +$('dicke').value;
+  // Schrift in zwei Stücken: unten so hoch wie die Kugel (Kugelfarbe), oben der farbige Rest
+  const stueck = (hoch, z0) => {
+    const g = mergeGeometries(teile.map(t => new THREE.ExtrudeGeometry(t.shapes, { depth: hoch / k, bevelEnabled: false, curveSegments: 6 })
+      .translate(-(t.b.min.x + t.b.max.x) / 2, t.y, 0))); // jede Zeile mittig
+    g.scale(k, k, k);
+    g.translate(0, 0, z0);
     return g;
-  });
-  const geo = geos.length > 1 ? (await import('three/addons/utils/BufferGeometryUtils.js')).mergeGeometries(geos) : geos[0];
-  if (nr !== laeuft) return;
-  geo.scale(k, k, k);
-  geo.computeBoundingBox();
-  const tb = geo.boundingBox;
-  geo.translate(c.x - (tb.min.x + tb.max.x) / 2, c.y + s.y * $('hoehe').value / 100 - (tb.min.y + tb.max.y) / 2, bb.min.z - tb.min.z);
-  geo.computeVertexNormals();
-  textMesh = new THREE.Mesh(geo, matText); scene.add(textMesh);
-  farbHinweis(tiefe);
+  };
+  const unten = stueck(s.z, bb.min.z), oben = stueck(dicke, bb.max.z);
+  unten.computeBoundingBox();
+  const tb = unten.boundingBox, dx = c.x - (tb.min.x + tb.max.x) / 2, dy = c.y + s.y * $('hoehe').value / 100 - (tb.min.y + tb.max.y) / 2;
+  for (const g of [unten, oben]) { g.translate(dx, dy, 0); g.computeVertexNormals(); }
+  textUnten = new THREE.Mesh(unten, matKugel); textOben = new THREE.Mesh(oben, matText);
+  scene.add(textUnten, textOben);
+  farbHinweis(s.z + dicke);
 }
 const zweizeilig = () => document.querySelector('[name=zeilen]:checked').value === '2';
 function farbHinweis(tiefe) {
@@ -221,7 +223,7 @@ function speichere(data, name, type) {
   a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 $('laden').onclick = () => {
-  const g = new THREE.Group(); g.add(kugel.clone()); if (textMesh) g.add(textMesh.clone());
+  const g = new THREE.Group(); g.add(kugel.clone()); if (textOben) g.add(textUnten.clone(), textOben.clone());
   speichere(new STLExporter().parse(g, { binary: true }), dateiname('.stl'), 'model/stl');
 };
 
@@ -235,7 +237,7 @@ function meshXml(geo, id) {
   return `<object id="${id}" type="model"><mesh><vertices>${v}</vertices><triangles>${t}</triangles></mesh></object>`;
 }
 $('laden3mf').onclick = () => {
-  const teile = [['Kugel', kugel.geometry, 1], ...(textMesh ? [['Schrift', textMesh.geometry, 2]] : [])];
+  const teile = [['Kugel', kugel.geometry, 1], ...(textOben ? [['Schrift unten', textUnten.geometry, 1], ['Schrift oben', textOben.geometry, 2]] : [])];
   const model = `<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xml:lang="de-DE" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>
 ${teile.map(([, g], i) => meshXml(g, i + 1)).join('\n')}
