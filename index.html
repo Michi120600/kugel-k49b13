@@ -83,7 +83,18 @@
     <button id="laden" disabled>Einfarbig herunterladen (STL)</button>
     <p class="hinweis" id="farbe"></p>
 
-    <h2 style="font-size:1.1rem;margin:24px 0 4px">Druckplatte (Kobra S1, 250 × 250 mm)</h2>
+    <h2 style="font-size:1.1rem;margin:24px 0 4px">Druckplatte</h2>
+    <label for="bett">Drucker / Plattengröße</label>
+    <select id="bett">
+      <option value="250,250" selected>Anycubic Kobra S1 (250 × 250)</option>
+      <option value="250,250">Anycubic Kobra 3 (250 × 250)</option>
+      <option value="220,220">Anycubic Kobra 2 / Neo / Go (220 × 220)</option>
+      <option value="305,305">Anycubic Kobra 2 Plus (305 × 305)</option>
+      <option value="420,420">Anycubic Kobra 2 Max (420 × 420)</option>
+      <option value="180,180">Bambu Lab A1 mini (180 × 180)</option>
+      <option value="256,256">Bambu Lab A1 / P1S / X1 (256 × 256)</option>
+      <option value="250,210">Prusa MK4 (250 × 210)</option>
+    </select>
     <p class="hinweis">Kugel fertig gestalten, „Kugel auf die Druckplatte“ tippen, dann oben den nächsten Namen eintragen. Zum Schluss alle zusammen als eine zweifarbige 3MF laden.</p>
     <button id="aufPlatte" disabled>Kugel auf die Druckplatte</button>
     <ol id="plattenListe"></ol>
@@ -304,14 +315,16 @@ ${meshes}${komposit}</resources><build>${build}</build></model>`;
 $('laden3mf').onclick = () => speichere(baue3mf([{ name: dateiname(''), teile: aktuelleTeile() }]), dateiname('.3mf'), 'model/3mf');
 
 // --- Druckplatte: mehrere fertige Kugeln sammeln, im Raster auf das Bett legen ------
-const BETT = 250, ABSTAND = 5, platte = [];
+const ABSTAND = 5, platte = [];
+const bett = () => $('bett').value.split(',').map(Number); // [x, y] in mm
+$('bett').onchange = () => zeigePlatte();
 function raster() {
   // Platzbedarf = größte Umrandung aller Kugeln (Kugel + Goldrand)
   const b = new THREE.Box3();
   for (const k of platte) for (const [, g] of k.teile) { g.computeBoundingBox(); b.union(g.boundingBox); }
   const s = b.getSize(new THREE.Vector3());
-  const sp = Math.floor((BETT + ABSTAND) / (s.x + ABSTAND)), ze = Math.floor((BETT + ABSTAND) / (s.y + ABSTAND));
-  return { b, s, sp, max: sp * ze };
+  const [bx, by] = bett(), sp = Math.floor((bx + ABSTAND) / (s.x + ABSTAND)), ze = Math.floor((by + ABSTAND) / (s.y + ABSTAND));
+  return { b, s, sp, max: sp * ze, bx, by };
 }
 function zeigePlatte() {
   $('plattenListe').replaceChildren(...platte.map((k, i) => {
@@ -321,12 +334,16 @@ function zeigePlatte() {
     x.onclick = () => { platte.splice(i, 1); zeigePlatte(); };
     li.append(k.name, x); return li;
   }));
-  // Maximum aus der Kugelgröße (67 × 83 mm → 3 × 2 = 6 Stück)
-  const max = bb ? Math.floor((BETT + ABSTAND) / (bb.max.x - bb.min.x + ABSTAND)) * Math.floor((BETT + ABSTAND) / (bb.max.y - bb.min.y + ABSTAND)) : 0;
-  const voll = platte.length >= max;
-  $('aufPlatte').disabled = !bb || voll;
-  $('ladenPlatte').disabled = $('leerePlatte').disabled = !platte.length;
-  $('plattenInfo').textContent = !platte.length ? '' : voll ? `Platte voll (${platte.length} von ${max}). Herunterladen, dann leeren und weitermachen.` : `${platte.length} von ${max} Kugeln auf der Platte.`;
+  // Maximum aus der Kugelgröße (67 × 83 mm auf 250 × 250 → 3 × 2 = 6 Stück)
+  const [bx, by] = bett();
+  const max = bb ? Math.floor((bx + ABSTAND) / (bb.max.x - bb.min.x + ABSTAND)) * Math.floor((by + ABSTAND) / (bb.max.y - bb.min.y + ABSTAND)) : 0;
+  const n = platte.length, zuViel = n > max;
+  $('aufPlatte').disabled = !bb || n >= max;
+  $('leerePlatte').disabled = !n;
+  $('ladenPlatte').disabled = !n || zuViel; // nie mehr Kugeln laden, als auf die Platte passen
+  $('plattenInfo').textContent = !n ? (bb ? `Auf diese Platte passen ${max} Kugeln.` : '')
+    : zuViel ? `Zu viele Kugeln: auf diese Platte passen nur ${max}. Bitte ${n - max} entfernen (✕) oder eine größere Platte wählen.`
+    : n === max ? `Platte voll (${n} von ${max}). Herunterladen, dann leeren und weitermachen.` : `${n} von ${max} Kugeln auf der Platte.`;
 }
 $('aufPlatte').onclick = () => {
   // Geometrien kopieren: baueText wirft die alten weg, sobald der nächste Name getippt wird
@@ -336,8 +353,9 @@ $('aufPlatte').onclick = () => {
 };
 $('leerePlatte').onclick = () => { platte.length = 0; zeigePlatte(); };
 $('ladenPlatte').onclick = () => {
-  const { b, s, sp } = raster(), n = platte.length, spalten = Math.min(sp, n), zeilen = Math.ceil(n / sp);
-  const x0 = (BETT - (spalten * s.x + (spalten - 1) * ABSTAND)) / 2, y0 = (BETT + (zeilen * s.y + (zeilen - 1) * ABSTAND)) / 2;
+  const { b, s, sp, max, bx, by } = raster(), n = platte.length, spalten = Math.min(sp, n), zeilen = Math.ceil(n / sp);
+  if (n > max) return zeigePlatte();
+  const x0 = (bx - (spalten * s.x + (spalten - 1) * ABSTAND)) / 2, y0 = (by + (zeilen * s.y + (zeilen - 1) * ABSTAND)) / 2;
   const objekte = platte.map((k, i) => ({ ...k,
     tx: x0 + (i % sp) * (s.x + ABSTAND) - b.min.x,
     ty: y0 - Math.floor(i / sp) * (s.y + ABSTAND) - s.y - b.min.y,
