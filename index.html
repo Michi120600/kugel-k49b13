@@ -82,6 +82,14 @@
     <p class="hinweis">Kugel = Filament 1, nur der obere Teil der Schrift = Filament 2. Für Drucker mit mehreren Farben (z.&nbsp;B. ACE oder AMS). Öffnen mit Anycubic Slicer Next, Bambu Studio oder Orca.</p>
     <button id="laden" disabled>Einfarbig herunterladen (STL)</button>
     <p class="hinweis" id="farbe"></p>
+
+    <h2 style="font-size:1.1rem;margin:24px 0 4px">Druckplatte (Kobra S1, 250 × 250 mm)</h2>
+    <p class="hinweis">Kugel fertig gestalten, „Kugel auf die Druckplatte“ tippen, dann oben den nächsten Namen eintragen. Zum Schluss alle zusammen als eine zweifarbige 3MF laden.</p>
+    <button id="aufPlatte" disabled>Kugel auf die Druckplatte</button>
+    <ol id="plattenListe"></ol>
+    <p class="hinweis" id="plattenInfo" role="status"></p>
+    <button id="ladenPlatte" disabled>Druckplatte herunterladen (3MF)</button>
+    <button id="leerePlatte" disabled style="background:#777">Druckplatte leeren</button>
   </section>
 
   <section id="ansicht"><div id="leer">Kugel wird geladen …</div></section>
@@ -158,6 +166,7 @@ function zeigeKugel(buf) {
   $('leer').style.display = 'none';
   $('dateiInfo').textContent = `Kugel: ${s.x.toFixed(0)} × ${s.y.toFixed(0)} × ${s.z.toFixed(1)} mm`;
   $('laden').disabled = $('laden3mf').disabled = false;
+  zeigePlatte();
   baueText();
 }
 if (localStorage.kugelPw) versuche(localStorage.kugelPw);
@@ -267,24 +276,73 @@ function meshXml(geo, id) {
   for (let i = 0; i < ix.length; i += 3) if (ix[i] !== ix[i + 1] && ix[i + 1] !== ix[i + 2] && ix[i] !== ix[i + 2]) t += `<triangle v1="${ix[i]}" v2="${ix[i + 1]}" v3="${ix[i + 2]}"/>`;
   return `<object id="${id}" type="model"><mesh><vertices>${v}</vertices><triangles>${t}</triangles></mesh></object>`;
 }
-$('laden3mf').onclick = () => {
-  const teile = [['Kugel', kugel.geometry, 1], ...(textOben ? [['Goldrand', textUnten.geometry, 1], ['Schrift oben', textOben.geometry, 2]] : [])];
+const xmlText = s => s.replace(/[&<>"]/g, z => `&#${z.charCodeAt(0)};`);
+const aktuelleTeile = () => [['Kugel', kugel.geometry, 1], ...(textOben ? [['Goldrand', textUnten.geometry, 1], ['Schrift oben', textOben.geometry, 2]] : [])];
+
+// objekte: [{ name, teile: [[Teilname, Geometrie, Filament]], tx, ty, tz }] – jedes Objekt bekommt eigene Mesh-Kopien
+function baue3mf(objekte) {
+  let id = 0, meshes = '', komposit = '', build = '', settings = '';
+  for (const o of objekte) {
+    const ids = o.teile.map(([, g]) => { meshes += meshXml(g, ++id) + '\n'; return id; });
+    const oid = ++id, tf = o.tx === undefined ? '' : ` transform="1 0 0 0 1 0 0 0 1 ${o.tx.toFixed(3)} ${o.ty.toFixed(3)} ${o.tz.toFixed(3)}"`;
+    komposit += `<object id="${oid}" type="model"><components>${ids.map(i => `<component objectid="${i}"/>`).join('')}</components></object>\n`;
+    build += `<item objectid="${oid}"${tf}/>`;
+    settings += `<object id="${oid}"><metadata key="name" value="${xmlText(o.name)}"/><metadata key="extruder" value="1"/>
+${o.teile.map(([n, , e], i) => `<part id="${ids[i]}" subtype="normal_part"><metadata key="name" value="${n}"/><metadata key="extruder" value="${e}"/></part>`).join('\n')}
+</object>\n`;
+  }
   const model = `<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xml:lang="de-DE" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>
-${teile.map(([, g], i) => meshXml(g, i + 1)).join('\n')}
-<object id="9" type="model"><components>${teile.map((_, i) => `<component objectid="${i + 1}"/>`).join('')}</components></object>
-</resources><build><item objectid="9"/></build></model>`;
-  const settings = `<?xml version="1.0" encoding="UTF-8"?>
-<config><object id="9"><metadata key="name" value="${dateiname('')}"/><metadata key="extruder" value="1"/>
-${teile.map(([n, , e], i) => `<part id="${i + 1}" subtype="normal_part"><metadata key="name" value="${n}"/><metadata key="extruder" value="${e}"/></part>`).join('\n')}
-</object></config>`;
-  const zip = zipSync({
+${meshes}${komposit}</resources><build>${build}</build></model>`;
+  return zipSync({
     '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="config" ContentType="text/xml"/></Types>'),
     '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>'),
     '3D/3dmodel.model': strToU8(model),
-    'Metadata/model_settings.config': strToU8(settings),
+    'Metadata/model_settings.config': strToU8(`<?xml version="1.0" encoding="UTF-8"?>\n<config>${settings}</config>`),
   });
-  speichere(zip, dateiname('.3mf'), 'model/3mf');
+}
+$('laden3mf').onclick = () => speichere(baue3mf([{ name: dateiname(''), teile: aktuelleTeile() }]), dateiname('.3mf'), 'model/3mf');
+
+// --- Druckplatte: mehrere fertige Kugeln sammeln, im Raster auf das Bett legen ------
+const BETT = 250, ABSTAND = 5, platte = [];
+function raster() {
+  // Platzbedarf = größte Umrandung aller Kugeln (Kugel + Goldrand)
+  const b = new THREE.Box3();
+  for (const k of platte) for (const [, g] of k.teile) { g.computeBoundingBox(); b.union(g.boundingBox); }
+  const s = b.getSize(new THREE.Vector3());
+  const sp = Math.floor((BETT + ABSTAND) / (s.x + ABSTAND)), ze = Math.floor((BETT + ABSTAND) / (s.y + ABSTAND));
+  return { b, s, sp, max: sp * ze };
+}
+function zeigePlatte() {
+  $('plattenListe').replaceChildren(...platte.map((k, i) => {
+    const li = document.createElement('li'), x = document.createElement('button');
+    x.textContent = '✕'; x.setAttribute('aria-label', `${k.name} entfernen`);
+    Object.assign(x.style, { width: 'auto', margin: '0 0 0 8px', padding: '2px 8px', background: '#777' });
+    x.onclick = () => { platte.splice(i, 1); zeigePlatte(); };
+    li.append(k.name, x); return li;
+  }));
+  // Maximum aus der Kugelgröße (67 × 83 mm → 3 × 2 = 6 Stück)
+  const max = bb ? Math.floor((BETT + ABSTAND) / (bb.max.x - bb.min.x + ABSTAND)) * Math.floor((BETT + ABSTAND) / (bb.max.y - bb.min.y + ABSTAND)) : 0;
+  const voll = platte.length >= max;
+  $('aufPlatte').disabled = !bb || voll;
+  $('ladenPlatte').disabled = $('leerePlatte').disabled = !platte.length;
+  $('plattenInfo').textContent = !platte.length ? '' : voll ? `Platte voll (${platte.length} von ${max}). Herunterladen, dann leeren und weitermachen.` : `${platte.length} von ${max} Kugeln auf der Platte.`;
+}
+$('aufPlatte').onclick = () => {
+  // Geometrien kopieren: baueText wirft die alten weg, sobald der nächste Name getippt wird
+  platte.push({ name: dateiname('').replace(/_/g, ' '), teile: aktuelleTeile().map(([n, g, e]) => [n, n === 'Kugel' ? g : g.clone(), e]) });
+  zeigePlatte();
+  $('z1').focus(); $('z1').select();
+};
+$('leerePlatte').onclick = () => { platte.length = 0; zeigePlatte(); };
+$('ladenPlatte').onclick = () => {
+  const { b, s, sp } = raster(), n = platte.length, spalten = Math.min(sp, n), zeilen = Math.ceil(n / sp);
+  const x0 = (BETT - (spalten * s.x + (spalten - 1) * ABSTAND)) / 2, y0 = (BETT + (zeilen * s.y + (zeilen - 1) * ABSTAND)) / 2;
+  const objekte = platte.map((k, i) => ({ ...k,
+    tx: x0 + (i % sp) * (s.x + ABSTAND) - b.min.x,
+    ty: y0 - Math.floor(i / sp) * (s.y + ABSTAND) - s.y - b.min.y,
+    tz: -b.min.z }));
+  speichere(baue3mf(objekte), `Druckplatte_${n}_Kugeln.3mf`, 'model/3mf');
 };
 </script>
 </body>
