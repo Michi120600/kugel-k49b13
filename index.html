@@ -355,7 +355,8 @@ $('leerePlatte').onclick = () => { platte.length = 0; zeigePlatte(); };
 $('ladenPlatte').onclick = () => {
   const { b, s, sp, max, bx, by } = raster(), n = platte.length, spalten = Math.min(sp, n), zeilen = Math.ceil(n / sp);
   if (n > max) return zeigePlatte();
-  const x0 = (bx - (spalten * s.x + (spalten - 1) * ABSTAND)) / 2, y0 = (by + (zeilen * s.y + (zeilen - 1) * ABSTAND)) / 2;
+  // Raster an die Vorderkante: hinten bleibt Platz für den Spülturm, den der Slicer bei 2 Farben dazusetzt
+  const x0 = (bx - (spalten * s.x + (spalten - 1) * ABSTAND)) / 2, y0 = Math.min(by, ABSTAND + zeilen * s.y + (zeilen - 1) * ABSTAND);
   const objekte = platte.map((k, i) => ({ ...k,
     tx: x0 + (i % sp) * (s.x + ABSTAND) - b.min.x,
     ty: y0 - Math.floor(i / sp) * (s.y + ABSTAND) - s.y - b.min.y,
