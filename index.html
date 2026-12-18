@@ -75,6 +75,8 @@
     <input id="hoehe" type="range" min="-40" max="40" value="-16">
     <label for="dicke">Text steht über: <span id="dickeW"></span> mm</label>
     <input id="dicke" type="range" min="0.4" max="3" step="0.2" value="1">
+    <label for="rand">Goldrand um die Schrift: <span id="randW"></span> mm</label>
+    <input id="rand" type="range" min="0.4" max="2.5" step="0.1" value="1">
 
     <button id="laden3mf" disabled>Zweifarbig herunterladen (3MF)</button>
     <p class="hinweis">Kugel = Filament 1, nur der obere Teil der Schrift = Filament 2. Für Drucker mit mehreren Farben (z.&nbsp;B. ACE oder AMS). Öffnen mit Anycubic Slicer Next, Bambu Studio oder Orca.</p>
@@ -86,6 +88,7 @@
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/opentype.js@1.3.4/dist/opentype.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/clipper-lib@6.4.2/clipper.js"></script>
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
@@ -173,10 +176,34 @@ function formen(font, zeile, size, y) {
   return { shapes, b: g.boundingBox, y };
 }
 
+function umriss(shapes, r) {
+  const SC = 1000, C = ClipperLib, pfad = pts => pts.map(p => ({ X: Math.round(p.x * SC), Y: Math.round(p.y * SC) }));
+  const paths = [];
+  for (const sh of shapes) {
+    const { shape, holes } = sh.extractPoints(8);
+    const o = pfad(shape); if (!C.Clipper.Orientation(o)) o.reverse(); paths.push(o);
+    for (const h of holes) { const p = pfad(h); if (C.Clipper.Orientation(p)) p.reverse(); paths.push(p); }
+  }
+  const cl = new C.Clipper(), u = new C.Paths();
+  cl.AddPaths(paths, C.PolyType.ptSubject, true);
+  cl.Execute(C.ClipType.ctUnion, u, C.PolyFillType.pftNonZero, C.PolyFillType.pftNonZero);
+  const off = new C.ClipperOffset(2, 0.05 * r * SC), baum = new C.PolyTree();
+  off.AddPaths(u, C.JoinType.jtRound, C.EndType.etClosedPolygon);
+  off.Execute(baum, r * SC);
+  const v = p => new THREE.Vector2(p.X / SC, p.Y / SC), raus = [];
+  const geh = knoten => { for (const n of knoten.Childs()) {
+    const sh = new THREE.Shape(n.Contour().map(v));
+    for (const loch of n.Childs()) { sh.holes.push(new THREE.Path(loch.Contour().map(v))); geh(loch); }
+    raus.push(sh);
+  } };
+  geh(baum);
+  return raus;
+}
+
 let laeuft = 0;
 async function baueText() {
   const nr = ++laeuft;
-  $('breiteW').textContent = $('breite').value; $('dickeW').textContent = (+$('dicke').value).toFixed(1);
+  $('breiteW').textContent = $('breite').value; $('dickeW').textContent = (+$('dicke').value).toFixed(1); $('randW').textContent = (+$('rand').value).toFixed(1);
   $('z2Box').hidden = zweizeilig() === false;
   if (!bb) return;
   const font = await ladeFont($('schrift').value);
@@ -190,17 +217,21 @@ async function baueText() {
   const teile = zeilen.map((z, i) => formen(font, z, 100, -i * 100));
   const breit = Math.max(...teile.map(t => t.b.max.x - t.b.min.x));
   const s = bb.getSize(new THREE.Vector3()), c = bb.getCenter(new THREE.Vector3());
-  const k = Math.min(s.x * $('breite').value / 100 / breit, s.y * .6 / (100 * zeilen.length)); // nicht höher als 60 % der Kugel
+  const k = Math.min(s.x * $('breite').value / 100 / breit, s.y * .45 / (100 * zeilen.length)); // nicht höher als 45 % der Kugel
   const dicke = +$('dicke').value;
-  // Schrift in zwei Stücken: unten so hoch wie die Kugel (Kugelfarbe), oben der farbige Rest
-  const stueck = (hoch, z0) => {
-    const g = mergeGeometries(teile.map(t => new THREE.ExtrudeGeometry(t.shapes, { depth: hoch / k, bevelEnabled: false, curveSegments: 6 })
-      .translate(-(t.b.min.x + t.b.max.x) / 2, t.y, 0))); // jede Zeile mittig
-    g.scale(k, k, k);
-    g.translate(0, 0, z0);
-    return g;
+  const rand = +$('rand').value;
+  // Zeilen mittig setzen (in Font-Einheiten)
+  const formenMittig = teile.flatMap(t => t.shapes.map(sh => {
+    const m = sh.clone(); const dx0 = -(t.b.min.x + t.b.max.x) / 2;
+    for (const c of [m, ...m.holes]) c.curves.forEach(cv => ['v0', 'v1', 'v2', 'v3'].forEach(v => cv[v] && cv[v].add(new THREE.Vector2(dx0, t.y))));
+    return m;
+  }));
+  const extr = (shapes, hoch, z0) => {
+    const g = new THREE.ExtrudeGeometry(shapes, { depth: hoch / k, bevelEnabled: false, curveSegments: 6 });
+    g.scale(k, k, k); g.translate(0, 0, z0); return g;
   };
-  const unten = stueck(s.z, bb.min.z), oben = stueck(dicke, bb.max.z);
+  // Unten: goldener Umriss (Schrift + Rand), trägt i-Punkte und freie Buchstaben. Oben: nur die farbige Schrift.
+  const unten = extr(umriss(formenMittig, rand / k), s.z, bb.min.z), oben = extr(formenMittig, dicke, bb.max.z);
   unten.computeBoundingBox();
   const tb = unten.boundingBox, dx = c.x - (tb.min.x + tb.max.x) / 2, dy = c.y + s.y * $('hoehe').value / 100 - (tb.min.y + tb.max.y) / 2;
   for (const g of [unten, oben]) { g.translate(dx, dy, 0); g.computeVertexNormals(); }
@@ -212,7 +243,7 @@ const zweizeilig = () => document.querySelector('[name=zeilen]:checked').value =
 function farbHinweis(tiefe) {
   $('farbe').textContent = bb && tiefe ? `Nur eine Farbe am Drucker? Dann für weiße Schrift im Slicer bei ${(bb.max.z - bb.min.z).toFixed(1)} mm Höhe einen Filamentwechsel (Pause) einfügen. Gesamthöhe ${tiefe.toFixed(1)} mm.` : '';
 }
-for (const id of ['z1', 'z2', 'schrift', 'breite', 'hoehe', 'dicke']) $(id).addEventListener('input', baueText);
+for (const id of ['z1', 'z2', 'schrift', 'breite', 'hoehe', 'dicke', 'rand']) $(id).addEventListener('input', baueText);
 document.querySelectorAll('[name=zeilen]').forEach(r => r.onchange = baueText);
 baueText();
 
@@ -237,7 +268,7 @@ function meshXml(geo, id) {
   return `<object id="${id}" type="model"><mesh><vertices>${v}</vertices><triangles>${t}</triangles></mesh></object>`;
 }
 $('laden3mf').onclick = () => {
-  const teile = [['Kugel', kugel.geometry, 1], ...(textOben ? [['Schrift unten', textUnten.geometry, 1], ['Schrift oben', textOben.geometry, 2]] : [])];
+  const teile = [['Kugel', kugel.geometry, 1], ...(textOben ? [['Goldrand', textUnten.geometry, 1], ['Schrift oben', textOben.geometry, 2]] : [])];
   const model = `<?xml version="1.0" encoding="UTF-8"?>
 <model unit="millimeter" xml:lang="de-DE" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>
 ${teile.map(([, g], i) => meshXml(g, i + 1)).join('\n')}
