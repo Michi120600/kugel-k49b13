@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Weihnachtskugel gestalten</title>
+<style>
+  :root { --rot:#a3262a; --gruen:#24563a; --creme:#fbf6ee; --text:#2b2320; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.45 system-ui, -apple-system, sans-serif; color:var(--text); background:var(--creme); }
+  header { background:var(--gruen); color:#fff; padding:14px 20px; }
+  header h1 { margin:0; font-size:1.3rem; }
+  main { display:grid; grid-template-columns:minmax(280px,360px) 1fr; gap:20px; padding:20px; max-width:1200px; margin:auto; }
+  @media (max-width:800px){ main { grid-template-columns:1fr; } }
+  section { background:#fff; border-radius:12px; padding:16px; box-shadow:0 1px 4px #0001; }
+  label { display:block; margin:12px 0 4px; font-weight:600; }
+  input[type=text], select { width:100%; padding:10px; font-size:1rem; border:1px solid #ccc; border-radius:8px; }
+  input[type=range] { width:100%; }
+  .reihe { display:flex; gap:16px; } .reihe label { font-weight:400; margin:4px 0; }
+  button { margin-top:16px; width:100%; padding:12px; font-size:1rem; font-weight:600; color:#fff; background:var(--rot); border:0; border-radius:8px; cursor:pointer; }
+  button:disabled { background:#bbb; cursor:default; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline:3px solid #e0a100; outline-offset:2px; }
+  #ansicht { min-height:420px; position:relative; padding:0; overflow:hidden; }
+  #ansicht canvas { display:block; width:100%; height:100%; }
+  #leer { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:24px; color:#777; }
+  .hinweis { font-size:.9rem; color:#555; }
+  ol { padding-left:20px; margin:6px 0; }
+  #sperre { position:fixed; inset:0; background:var(--gruen); display:flex; align-items:center; justify-content:center; z-index:9; }
+  #sperre form { background:#fff; padding:28px; border-radius:12px; width:min(90vw,340px); }
+  #fehler { color:var(--rot); min-height:1.4em; }
+</style>
+</head>
+<body>
+
+<div id="sperre">
+  <form id="sperrForm">
+    <h2 style="margin-top:0">🎄 Bitte Passwort eingeben</h2>
+    <label for="pw">Passwort</label>
+    <input id="pw" type="password" autocomplete="current-password" autofocus>
+    <div id="fehler" role="alert"></div>
+    <button type="submit">Öffnen</button>
+  </form>
+</div>
+
+<header><h1>🎄 Weihnachtskugel gestalten</h1></header>
+<main>
+  <section>
+    <div id="dateiInfo" class="hinweis"></div>
+
+    <label>Zeilen</label>
+    <div class="reihe" role="radiogroup">
+      <label><input type="radio" name="zeilen" value="1"> einzeilig</label>
+      <label><input type="radio" name="zeilen" value="2" checked> zweizeilig</label>
+    </div>
+
+    <label for="z1">Zeile 1</label>
+    <input id="z1" type="text" value="Frohe" maxlength="30">
+    <div id="z2Box">
+      <label for="z2">Zeile 2</label>
+      <input id="z2" type="text" value="Weihnachten" maxlength="30">
+    </div>
+
+    <label for="schrift">Schrift</label>
+    <select id="schrift">
+      <option value="DancingScript.ttf">Dancing Script (kräftig)</option>
+      <option value="GreatVibes-Regular.ttf">Great Vibes (geschwungen, fein)</option>
+      <option value="Allura-Regular.ttf">Allura (fein)</option>
+      <option value="Pacifico-Regular.ttf">Pacifico (rund, dick)</option>
+    </select>
+
+    <label for="breite">Textbreite: <span id="breiteW"></span> %</label>
+    <input id="breite" type="range" min="30" max="95" value="78">
+    <label for="hoehe">Position oben/unten</label>
+    <input id="hoehe" type="range" min="-40" max="40" value="-16">
+    <label for="dicke">Text steht über: <span id="dickeW"></span> mm</label>
+    <input id="dicke" type="range" min="0.4" max="3" step="0.2" value="1">
+
+    <button id="laden" disabled>STL herunterladen</button>
+    <p class="hinweis" id="farbe"></p>
+  </section>
+
+  <section id="ansicht"><div id="leer">Kugel wird geladen …</div></section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/opentype.js@1.3.4/dist/opentype.min.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { STLExporter } from 'three/addons/exporters/STLExporter.js';
+import { SVGLoader } from 'three/addons/loaders/SVGLoader.js';
+
+// --- Passwort = Schlüssel für die eingebaute Kugel (kugel.bin, AES-GCM) ----------
+const $ = id => document.getElementById(id);
+async function entsperren(pw) {
+  const daten = new Uint8Array(await (await fetch('kugel.bin')).arrayBuffer());
+  const roh = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+  const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt: daten.slice(0, 16), iterations: 300000, hash: 'SHA-256' },
+    roh, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
+  return crypto.subtle.decrypt({ name: 'AES-GCM', iv: daten.slice(16, 28) }, key, daten.slice(28)); // wirft bei falschem Passwort
+}
+async function versuche(pw) {
+  try { const buf = await entsperren(pw); localStorage.kugelPw = pw; $('sperre').remove(); zeigeKugel(buf); return true; }
+  catch { return false; }
+}
+$('sperrForm').onsubmit = async e => {
+  e.preventDefault();
+  $('fehler').textContent = '';
+  if (!await versuche($('pw').value)) $('fehler').textContent = 'Falsches Passwort.';
+};
+
+// --- Ansicht ----------------------------------------------------------------
+const box = $('ansicht');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(devicePixelRatio);
+box.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x35503f);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x998877, 2.2));
+const sonne = new THREE.DirectionalLight(0xffffff, 1.6); sonne.position.set(-40, 60, 120); scene.add(sonne);
+const camera = new THREE.PerspectiveCamera(35, 1, 1, 5000);
+const controls = new OrbitControls(camera, renderer.domElement);
+function groesse() {
+  const w = box.clientWidth, h = Math.max(420, Math.min(innerHeight - 140, w));
+  renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+addEventListener('resize', groesse); groesse();
+renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+
+let kugel = null, textMesh = null, bb = null;
+const matKugel = new THREE.MeshStandardMaterial({ color: 0xc9a774, roughness: .8 });
+const matText = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: .6 });
+
+// --- Kugel anzeigen --------------------------------------------------------
+function zeigeKugel(buf) {
+  let geo;
+  try { geo = new STLLoader().parse(buf); } catch { $('dateiInfo').textContent = 'Kugel-Datei ist kaputt.'; return; }
+  geo.computeVertexNormals(); geo.computeBoundingBox(); bb = geo.boundingBox;
+  if (kugel) scene.remove(kugel);
+  kugel = new THREE.Mesh(geo, matKugel); scene.add(kugel);
+  const s = bb.getSize(new THREE.Vector3()), c = bb.getCenter(new THREE.Vector3());
+  controls.target.copy(c);
+  camera.position.set(c.x, c.y - s.y * .35, c.z + Math.max(s.x, s.y) * 2.3);
+  $('leer').style.display = 'none';
+  $('dateiInfo').textContent = `Kugel: ${s.x.toFixed(0)} × ${s.y.toFixed(0)} × ${s.z.toFixed(1)} mm`;
+  $('laden').disabled = false;
+  baueText();
+}
+if (localStorage.kugelPw) versuche(localStorage.kugelPw);
+
+// --- Text bauen -------------------------------------------------------------
+const fonts = {};
+const ladeFont = url => fonts[url] ??= opentype.load(url);
+const svg = new SVGLoader();
+
+function formen(font, zeile, size, y) {
+  const p = font.getPath(zeile, 0, 0, size);
+  for (const c of p.commands) for (const k of ['y', 'y1', 'y2']) if (k in c) c[k] = -c[k]; // opentype zählt y nach unten
+  const shapes = [];
+  for (const sp of svg.parse(`<svg><path d="${p.toPathData(3)}"/></svg>`).paths) shapes.push(...SVGLoader.createShapes(sp));
+  const g = new THREE.ShapeGeometry(shapes); g.computeBoundingBox();
+  return { shapes, b: g.boundingBox, y };
+}
+
+let laeuft = 0;
+async function baueText() {
+  const nr = ++laeuft;
+  $('breiteW').textContent = $('breite').value; $('dickeW').textContent = (+$('dicke').value).toFixed(1);
+  $('z2Box').hidden = zweizeilig() === false;
+  if (!bb) return;
+  const font = await ladeFont($('schrift').value);
+  if (nr !== laeuft) return;
+  const zeilen = [$('z1').value.trim(), zweizeilig() ? $('z2').value.trim() : ''].filter(Boolean);
+  if (textMesh) { scene.remove(textMesh); textMesh.geometry.dispose(); textMesh = null; }
+  if (!zeilen.length) return farbHinweis();
+
+  // Zeilen in Font-Einheiten (size 100) bauen, untereinander
+  const teile = zeilen.map((z, i) => formen(font, z, 100, -i * 100));
+  const breit = Math.max(...teile.map(t => t.b.max.x - t.b.min.x));
+  const s = bb.getSize(new THREE.Vector3()), c = bb.getCenter(new THREE.Vector3());
+  const k = Math.min(s.x * $('breite').value / 100 / breit, s.y * .6 / (100 * zeilen.length)); // nicht höher als 60 % der Kugel
+  const tiefe = s.z + +$('dicke').value;
+  const geos = teile.map(t => {
+    const g = new THREE.ExtrudeGeometry(t.shapes, { depth: tiefe / k, bevelEnabled: false, curveSegments: 6 });
+    g.translate(-(t.b.min.x + t.b.max.x) / 2, t.y, 0); // jede Zeile mittig
+    return g;
+  });
+  const geo = geos.length > 1 ? (await import('three/addons/utils/BufferGeometryUtils.js')).mergeGeometries(geos) : geos[0];
+  if (nr !== laeuft) return;
+  geo.scale(k, k, k);
+  geo.computeBoundingBox();
+  const tb = geo.boundingBox;
+  geo.translate(c.x - (tb.min.x + tb.max.x) / 2, c.y + s.y * $('hoehe').value / 100 - (tb.min.y + tb.max.y) / 2, bb.min.z - tb.min.z);
+  geo.computeVertexNormals();
+  textMesh = new THREE.Mesh(geo, matText); scene.add(textMesh);
+  farbHinweis(tiefe);
+}
+const zweizeilig = () => document.querySelector('[name=zeilen]:checked').value === '2';
+function farbHinweis(tiefe) {
+  $('farbe').textContent = bb && tiefe ? `Für weiße Schrift: im Slicer bei ${(bb.max.z - bb.min.z).toFixed(1)} mm Höhe einen Filamentwechsel (Pause) einfügen. Gesamthöhe ${tiefe.toFixed(1)} mm.` : '';
+}
+for (const id of ['z1', 'z2', 'schrift', 'breite', 'hoehe', 'dicke']) $(id).addEventListener('input', baueText);
+document.querySelectorAll('[name=zeilen]').forEach(r => r.onchange = baueText);
+baueText();
+
+// --- Export -----------------------------------------------------------------
+$('laden').onclick = () => {
+  const g = new THREE.Group(); g.add(kugel.clone()); if (textMesh) g.add(textMesh.clone());
+  const data = new STLExporter().parse(g, { binary: true });
+  const name = ([$('z1').value, zweizeilig() ? $('z2').value : ''].join(' ').trim().replace(/[^\wäöüÄÖÜß -]/g, '').replace(/\s+/g, '_') || 'Kugel') + '.stl';
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([data], { type: 'model/stl' })), download: name });
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+};
+</script>
+</body>
+</html>
