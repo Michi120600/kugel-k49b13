@@ -76,7 +76,9 @@
     <label for="dicke">Text steht über: <span id="dickeW"></span> mm</label>
     <input id="dicke" type="range" min="0.4" max="3" step="0.2" value="1">
 
-    <button id="laden" disabled>STL herunterladen</button>
+    <button id="laden3mf" disabled>Zweifarbig herunterladen (3MF)</button>
+    <p class="hinweis">Kugel = Filament 1, Schrift = Filament 2. Für Drucker mit mehreren Farben (z.&nbsp;B. ACE oder AMS). Öffnen mit Anycubic Slicer Next, Bambu Studio oder Orca.</p>
+    <button id="laden" disabled>Einfarbig herunterladen (STL)</button>
     <p class="hinweis" id="farbe"></p>
   </section>
 
@@ -95,6 +97,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { zipSync, strToU8 } from 'https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js';
 import { SVGLoader } from 'three/addons/loaders/SVGLoader.js';
 
 // --- Passwort = Schlüssel für die eingebaute Kugel (kugel.bin, AES-GCM) ----------
@@ -150,7 +154,7 @@ function zeigeKugel(buf) {
   camera.position.set(c.x, c.y - s.y * .35, c.z + Math.max(s.x, s.y) * 2.3);
   $('leer').style.display = 'none';
   $('dateiInfo').textContent = `Kugel: ${s.x.toFixed(0)} × ${s.y.toFixed(0)} × ${s.z.toFixed(1)} mm`;
-  $('laden').disabled = false;
+  $('laden').disabled = $('laden3mf').disabled = false;
   baueText();
 }
 if (localStorage.kugelPw) versuche(localStorage.kugelPw);
@@ -204,19 +208,50 @@ async function baueText() {
 }
 const zweizeilig = () => document.querySelector('[name=zeilen]:checked').value === '2';
 function farbHinweis(tiefe) {
-  $('farbe').textContent = bb && tiefe ? `Für weiße Schrift: im Slicer bei ${(bb.max.z - bb.min.z).toFixed(1)} mm Höhe einen Filamentwechsel (Pause) einfügen. Gesamthöhe ${tiefe.toFixed(1)} mm.` : '';
+  $('farbe').textContent = bb && tiefe ? `Nur eine Farbe am Drucker? Dann für weiße Schrift im Slicer bei ${(bb.max.z - bb.min.z).toFixed(1)} mm Höhe einen Filamentwechsel (Pause) einfügen. Gesamthöhe ${tiefe.toFixed(1)} mm.` : '';
 }
 for (const id of ['z1', 'z2', 'schrift', 'breite', 'hoehe', 'dicke']) $(id).addEventListener('input', baueText);
 document.querySelectorAll('[name=zeilen]').forEach(r => r.onchange = baueText);
 baueText();
 
 // --- Export -----------------------------------------------------------------
+const dateiname = endung => ([$('z1').value, zweizeilig() ? $('z2').value : ''].join(' ').trim().replace(/[^\wäöüÄÖÜß -]/g, '').replace(/\s+/g, '_') || 'Kugel') + endung;
+function speichere(data, name, type) {
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([data], { type })), download: name });
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
 $('laden').onclick = () => {
   const g = new THREE.Group(); g.add(kugel.clone()); if (textMesh) g.add(textMesh.clone());
-  const data = new STLExporter().parse(g, { binary: true });
-  const name = ([$('z1').value, zweizeilig() ? $('z2').value : ''].join(' ').trim().replace(/[^\wäöüÄÖÜß -]/g, '').replace(/\s+/g, '_') || 'Kugel') + '.stl';
-  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([data], { type: 'model/stl' })), download: name });
-  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  speichere(new STLExporter().parse(g, { binary: true }), dateiname('.stl'), 'model/stl');
+};
+
+// 3MF: ein Objekt aus zwei Teilen; model_settings.config (Bambu/Orca/Anycubic) legt Filament 1 und 2 fest
+function meshXml(geo, id) {
+  const g = new THREE.BufferGeometry().setAttribute('position', geo.getAttribute('position'));
+  const m = mergeVertices(g, 1e-4), p = m.getAttribute('position').array, ix = m.index.array;
+  let v = '', t = '';
+  for (let i = 0; i < p.length; i += 3) v += `<vertex x="${+p[i].toFixed(4)}" y="${+p[i + 1].toFixed(4)}" z="${+p[i + 2].toFixed(4)}"/>`;
+  for (let i = 0; i < ix.length; i += 3) if (ix[i] !== ix[i + 1] && ix[i + 1] !== ix[i + 2] && ix[i] !== ix[i + 2]) t += `<triangle v1="${ix[i]}" v2="${ix[i + 1]}" v3="${ix[i + 2]}"/>`;
+  return `<object id="${id}" type="model"><mesh><vertices>${v}</vertices><triangles>${t}</triangles></mesh></object>`;
+}
+$('laden3mf').onclick = () => {
+  const teile = [['Kugel', kugel.geometry, 1], ...(textMesh ? [['Schrift', textMesh.geometry, 2]] : [])];
+  const model = `<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="de-DE" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources>
+${teile.map(([, g], i) => meshXml(g, i + 1)).join('\n')}
+<object id="9" type="model"><components>${teile.map((_, i) => `<component objectid="${i + 1}"/>`).join('')}</components></object>
+</resources><build><item objectid="9"/></build></model>`;
+  const settings = `<?xml version="1.0" encoding="UTF-8"?>
+<config><object id="9"><metadata key="name" value="${dateiname('')}"/><metadata key="extruder" value="1"/>
+${teile.map(([n, , e], i) => `<part id="${i + 1}" subtype="normal_part"><metadata key="name" value="${n}"/><metadata key="extruder" value="${e}"/></part>`).join('\n')}
+</object></config>`;
+  const zip = zipSync({
+    '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="config" ContentType="text/xml"/></Types>'),
+    '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>'),
+    '3D/3dmodel.model': strToU8(model),
+    'Metadata/model_settings.config': strToU8(settings),
+  });
+  speichere(zip, dateiname('.3mf'), 'model/3mf');
 };
 </script>
 </body>
