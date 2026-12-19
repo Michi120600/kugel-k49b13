@@ -303,6 +303,9 @@ async function vorschau(px) { // Bild der aktuellen Ansicht als PNG
   c.getContext('2d').drawImage(q, (q.width - m) / 2, (q.height - m) / 2, m, m, 0, 0, px, px);
   return new Uint8Array(await (await new Promise(ok => c.toBlob(ok, 'image/png'))).arrayBuffer());
 }
+// Datei-Rechte wie beim Slicer (Unix, rw-r--r-- / Ordner rwxr-xr-x): ohne Rechte meldet die Handy-App die Datei als „beschädigt“
+const zipUnix = dateien => zipSync(Object.fromEntries(Object.entries(dateien).map(([n, d]) =>
+  [n, [d, n.endsWith('/') ? { level: 0, os: 3, attrs: 0x41ed0010 } : { os: 3, attrs: 0x81a40000 }]])));
 async function baue3mf(objekte) {
   vorlage ??= await (await fetch('vorlage_projekt.config')).text();
   const dateien = {}, gross = await vorschau(512), klein = await vorschau(128);
@@ -323,7 +326,7 @@ async function baue3mf(objekte) {
     platte += `    <model_instance>\n      <metadata key="object_id" value="${oid}"/>\n      <metadata key="instance_id" value="0"/>\n      <metadata key="identify_id" value="${100 + oid}"/>\n    </model_instance>\n`;
     assemble += `   <assemble_item object_id="${oid}" instance_id="0" transform="${tf}" offset="0 0 0" />\n`;
   });
-  return zipSync({
+  return zipUnix({
     '[Content_Types].xml': strToU8(`${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\n <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>\n <Default Extension="png" ContentType="image/png"/>\n <Default Extension="gcode" ContentType="text/x.gcode"/>\n</Types>`),
     '_rels/': new Uint8Array(0),
     '_rels/.rels': strToU8(`${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n <Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="${REL}"/>\n <Relationship Target="/Metadata/plate_1.png" Id="rel-2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/>\n <Relationship Target="/Metadata/plate_1.png" Id="rel-4" Type="http://schemas.bambulab.com/package/2021/cover-thumbnail-middle"/>\n <Relationship Target="/Metadata/plate_1_small.png" Id="rel-5" Type="http://schemas.bambulab.com/package/2021/cover-thumbnail-small"/>\n</Relationships>`),
