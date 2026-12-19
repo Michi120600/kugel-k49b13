@@ -279,13 +279,15 @@ $('laden').onclick = () => {
 };
 
 // 3MF: ein Objekt aus zwei Teilen; model_settings.config (Bambu/Orca/Anycubic) legt Filament 1 und 2 fest
-function meshXml(geo, id) {
+// Ein Teil wie im Slicer: Mesh um die eigene Mitte, die Verschiebung steht im Bauteil (mitte)
+function meshXml(geo, id, uuid) {
   const g = new THREE.BufferGeometry().setAttribute('position', geo.getAttribute('position'));
   const m = mergeVertices(g, 1e-4), p = m.getAttribute('position').array, ix = m.index.array;
-  let v = '', t = '';
-  for (let i = 0; i < p.length; i += 3) v += `<vertex x="${+p[i].toFixed(4)}" y="${+p[i + 1].toFixed(4)}" z="${+p[i + 2].toFixed(4)}"/>`;
-  for (let i = 0; i < ix.length; i += 3) if (ix[i] !== ix[i + 1] && ix[i + 1] !== ix[i + 2] && ix[i] !== ix[i + 2]) t += `<triangle v1="${ix[i]}" v2="${ix[i + 1]}" v3="${ix[i + 2]}"/>`;
-  return `<object id="${id}" p:UUID="${crypto.randomUUID()}" type="model"><mesh><vertices>${v}</vertices><triangles>${t}</triangles></mesh></object>`;
+  m.computeBoundingBox(); const c = m.boundingBox.getCenter(new THREE.Vector3());
+  const v = [], t = [];
+  for (let i = 0; i < p.length; i += 3) v.push(`     <vertex x="${+(p[i] - c.x).toFixed(5)}" y="${+(p[i + 1] - c.y).toFixed(5)}" z="${+(p[i + 2] - c.z).toFixed(5)}"/>`);
+  for (let i = 0; i < ix.length; i += 3) if (ix[i] !== ix[i + 1] && ix[i + 1] !== ix[i + 2] && ix[i] !== ix[i + 2]) t.push(`     <triangle v1="${ix[i]}" v2="${ix[i + 1]}" v3="${ix[i + 2]}"/>`);
+  return { xml: `  <object id="${id}" p:UUID="${uuid}" type="model">\n   <mesh>\n    <vertices>\n${v.join('\n')}\n    </vertices>\n    <triangles>\n${t.join('\n')}\n    </triangles>\n   </mesh>\n  </object>`, mitte: c };
 }
 const xmlText = s => s.replace(/[&<>"]/g, z => `&#${z.charCodeAt(0)};`);
 const aktuelleTeile = () => [['Kugel', kugel.geometry, 1], ...(textOben ? [['Goldrand', textUnten.geometry, 1], ['Schrift oben', textOben.geometry, 2]] : [])];
@@ -307,22 +309,31 @@ async function baue3mf(objekte) {
   let id = 0, komposit = '', build = '', settings = '', platte = '', assemble = '', rels = '';
   objekte.forEach((o, k) => {
     const pfad = `/3D/Objects/Kugel_${k + 1}.model`;
-    const ids = o.teile.map(() => ++id), oid = ++id;
-    dateien[pfad.slice(1)] = strToU8(`${XML}<model unit="millimeter" xml:lang="en-US" ${NS}>\n <metadata name="BambuStudio:3mfVersion">1</metadata>\n <resources>\n${o.teile.map(([, g], i) => meshXml(g, ids[i])).join('\n')}\n </resources>\n <build/>\n</model>`);
+    const ids = o.teile.map(() => ++id), oid = ++id, n = k + 1;
+    // Kennungen nach dem Muster des Slicers (Objekt n, Teil i) – zufällige Kennungen mag die Handy-App nicht
+    const hex = (z, l) => z.toString(16).padStart(l, '0');
+    const teile = o.teile.map(([, g], i) => meshXml(g, ids[i], `${hex(n, 4)}${hex(i, 4)}-81cb-4c03-9d28-80fed5dfa1dc`));
+    const mat = c => `1 0 0 0 1 0 0 0 1 ${+c.x.toFixed(5)} ${+c.y.toFixed(5)} ${+c.z.toFixed(5)}`;
+    dateien[pfad.slice(1)] = strToU8(`${XML}<model unit="millimeter" xml:lang="en-US" ${NS}>\n <metadata name="BambuStudio:3mfVersion">1</metadata>\n <resources>\n${teile.map(t => t.xml).join('\n')}\n </resources>\n <build/>\n</model>\n`);
     rels += ` <Relationship Target="${pfad}" Id="rel-${k + 1}" Type="${REL}"/>\n`;
-    komposit += `  <object id="${oid}" p:UUID="${crypto.randomUUID()}" type="model">\n   <components>\n${ids.map(i => `    <component p:path="${pfad}" objectid="${i}" p:UUID="${crypto.randomUUID()}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>`).join('\n')}\n   </components>\n  </object>\n`;
+    komposit += `  <object id="${oid}" p:UUID="${hex(n, 8)}-61cb-4c03-9d28-80fed5dfa1dc" type="model">\n   <components>\n${ids.map((z, i) => `    <component p:path="${pfad}" objectid="${z}" p:UUID="${hex(n, 4)}${hex(i, 4)}-b206-40ff-9872-83e8017abed1" transform="${mat(teile[i].mitte)}"/>`).join('\n')}\n   </components>\n  </object>\n`;
     const tf = `1 0 0 0 1 0 0 0 1 ${o.tx.toFixed(4)} ${o.ty.toFixed(4)} ${o.tz.toFixed(4)}`;
-    build += `  <item objectid="${oid}" p:UUID="${crypto.randomUUID()}" transform="${tf}" printable="1"/>\n`;
-    settings += `  <object id="${oid}">\n    <metadata key="name" value="${xmlText(o.name)}"/>\n    <metadata key="extruder" value="1"/>\n${o.teile.map(([n, , e], i) => `    <part id="${ids[i]}" subtype="normal_part">\n      <metadata key="name" value="${n}"/>\n      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>\n      <metadata key="extruder" value="${e}"/>\n    </part>`).join('\n')}\n  </object>\n`;
+    build += `  <item objectid="${oid}" p:UUID="${hex(oid, 8)}-b1ec-4553-aec9-835e5b724bb4" transform="${tf}" printable="1"/>\n`;
+    settings += `  <object id="${oid}">\n    <metadata key="name" value="${xmlText(o.name)}"/>\n    <metadata key="extruder" value="1"/>\n${o.teile.map(([n, , e], i) => `    <part id="${ids[i]}" subtype="normal_part">\n      <metadata key="name" value="${n}"/>\n      <metadata key="matrix" value="1 0 0 ${+teile[i].mitte.x.toFixed(5)} 0 1 0 ${+teile[i].mitte.y.toFixed(5)} 0 0 1 ${+teile[i].mitte.z.toFixed(5)} 0 0 0 1"/>\n      <metadata key="extruder" value="${e}"/>\n    </part>`).join('\n')}\n  </object>\n`;
     platte += `    <model_instance>\n      <metadata key="object_id" value="${oid}"/>\n      <metadata key="instance_id" value="0"/>\n      <metadata key="identify_id" value="${100 + oid}"/>\n    </model_instance>\n`;
     assemble += `   <assemble_item object_id="${oid}" instance_id="0" transform="${tf}" offset="0 0 0" />\n`;
   });
   return zipSync({
     '[Content_Types].xml': strToU8(`${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\n <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>\n <Default Extension="png" ContentType="image/png"/>\n <Default Extension="gcode" ContentType="text/x.gcode"/>\n</Types>`),
+    '_rels/': new Uint8Array(0),
     '_rels/.rels': strToU8(`${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n <Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="${REL}"/>\n <Relationship Target="/Metadata/plate_1.png" Id="rel-2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/>\n <Relationship Target="/Metadata/plate_1.png" Id="rel-4" Type="http://schemas.bambulab.com/package/2021/cover-thumbnail-middle"/>\n <Relationship Target="/Metadata/plate_1_small.png" Id="rel-5" Type="http://schemas.bambulab.com/package/2021/cover-thumbnail-small"/>\n</Relationships>`),
-    '3D/3dmodel.model': strToU8(`${XML}<model unit="millimeter" xml:lang="en-US" ${NS}>\n <metadata name="Application">BambuStudio-2.0.0.7</metadata>\n <metadata name="BambuStudio:3mfVersion">1</metadata>\n <metadata name="Title">${xmlText(objekte[0].name)}</metadata>\n <resources>\n${komposit} </resources>\n <build p:UUID="${crypto.randomUUID()}">\n${build} </build>\n</model>`),
-    '3D/_rels/3dmodel.model.rels': strToU8(`${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n${rels}</Relationships>`),
+    '3D/': new Uint8Array(0),
+    '3D/3dmodel.model': strToU8(`${XML}<model unit="millimeter" xml:lang="en-US" ${NS}>\n <metadata name="Application">BambuStudio-2.0.0.7</metadata>\n <metadata name="BambuStudio:3mfVersion">1</metadata>\n ${['Copyright', 'CreationDate', 'Description', 'Designer', 'DesignerCover', 'DesignerUserId', 'License', 'ModificationDate', 'Origin', 'Title'].map(k => ` <metadata name="${k}"></metadata>\n`).join('')} <resources>\n${komposit} </resources>\n <build p:UUID="2c7c17d8-22b5-4d84-8835-1976022ea369">\n${build} </build>\n</model>`),
+    '3D/Objects/': new Uint8Array(0),
     ...dateien,
+    '3D/_rels/': new Uint8Array(0),
+    '3D/_rels/3dmodel.model.rels': strToU8(`${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n${rels}</Relationships>`),
+    'Metadata/': new Uint8Array(0),
     'Metadata/model_settings.config': strToU8(`${XML}<config>\n${settings}  <plate>\n    <metadata key="plater_id" value="1"/>\n    <metadata key="plater_name" value=""/>\n    <metadata key="locked" value="false"/>\n    <metadata key="filament_map_mode" value="Auto For Flush"/>\n    <metadata key="filament_maps" value="1 1 1"/>\n    <metadata key="thumbnail_file" value="Metadata/plate_1.png"/>\n    <metadata key="thumbnail_no_light_file" value="Metadata/plate_no_light_1.png"/>\n    <metadata key="top_file" value="Metadata/top_1.png"/>\n    <metadata key="pick_file" value="Metadata/pick_1.png"/>\n${platte}  </plate>\n  <assemble>\n${assemble}  </assemble>\n</config>`),
     'Metadata/project_settings.config': strToU8(vorlage),
     'Metadata/slice_info.config': strToU8(`${XML}<config>\n  <header>\n    <header_item key="X-ACNext-Client-Type" value="slicer"/>\n    <header_item key="X-ACNext-Client-Version" value="2.0.0.7 20261126120133"/>\n  </header>\n</config>`),
